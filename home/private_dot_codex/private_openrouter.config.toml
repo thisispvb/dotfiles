@@ -1,0 +1,11 @@
+# Codex profile for open-weight models through OpenRouter:
+#   codex exec -p openrouter [-m <openrouter model id>] ...
+# No key here: Codex reads OPENROUTER_API_KEY from the environment.
+model_provider = "openrouter"
+model = "z-ai/glm-5.3-prime"
+
+[model_providers.openrouter]
+name = "OpenRouter"
+base_url = "https://openrouter.ai/api/v1"
+env_key = "OPENROUTER_API_KEY"
+wire_api = "responses"
