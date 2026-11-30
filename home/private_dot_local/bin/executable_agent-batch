@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# agent-batch — run N arms on one pinned commit, each in its own fresh detached worktree.
+#
+#   agent-batch --repo <git checkout> --commit <sha|ref> [--name <label>] [--keep] \
+#     <arm> [<arm> ...]
+#   arm = <name>=<harness>:<model or ->:<effort or ->:<brief.md>
+#   e.g. codex-skill=codex:-:high:briefs/skill.md  opus-proc=claude:claude-opus-5-5:-:briefs/proc.md
+#
+# Every arm gets `git worktree add --detach` at the same commit, so no arm sees another arm's
+# output or any gitignored scratch (tmp/, run folders) from the main checkout. In a brief,
+# {{CHECKOUT}} and {{COMMIT}} are replaced with that arm's worktree path and the pinned sha.
+# Arms run in parallel through agent-run (read-only). Worktrees are removed afterwards unless
+# --keep. Writes <batch>/batch.json and prints the batch folder.
+set -euo pipefail
+
+die() { echo "agent-batch: $*" >&2; exit 2; }
+repo="" commit="" name=batch keep=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --repo) repo=$2; shift 2 ;;
+    --commit) commit=$2; shift 2 ;;
+    --name) name=$2; shift 2 ;;
+    --keep) keep=1; shift ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
+    -*) die "unknown flag $1" ;;
+    *) break ;;
+  esac
+done
+[ -n "$repo" ] && [ -n "$commit" ] && [ $# -ge 1 ] || die "need --repo, --commit and at least one arm"
+command -v jq >/dev/null || die "needs jq"
+repo=$(cd "$repo" && pwd)
+sha=$(git -C "$repo" rev-parse --verify "$commit^{commit}") || die "no commit $commit in $repo"
+here=$(cd "$(dirname "$0")" && pwd)
+run_cmd=$here/agent-run
+[ -x "$run_cmd" ] || run_cmd=agent-run
+
+state=${AGENT_TRIALS_DIR:-$HOME/.local/state/agent-trials}
+batch="$state/batches/$(date -u +%Y%m%dT%H%M%SZ)-$name"
+mkdir -p "$batch/worktrees"
+
+declare -a names pids
+n=0
+for spec in "$@"; do
+  n=$((n + 1))
+  arm=${spec%%=*}
+  rest=${spec#*=}
+  IFS=: read -r harness model effort brief <<<"$rest"
+  [ -n "$arm" ] && [ "$arm" != "$spec" ] && [ -n "$brief" ] || die "bad arm '$spec'"
+  [[ $arm =~ ^[A-Za-z0-9._-]+$ ]] || die "arm name '$arm' must be [A-Za-z0-9._-]"
+  [ -f "$brief" ] || die "arm $arm: no brief at $brief"
+  wt="$batch/worktrees/$n" # neutral: an arm name in a quoted path would unblind the judge
+  git -C "$repo" worktree add --quiet --detach "$wt" "$sha"
+  sed -e "s|{{CHECKOUT}}|$wt|g" -e "s|{{COMMIT}}|$sha|g" "$brief" >"$batch/$arm.brief.md"
+  [ "$model" = - ] && model=""
+  [ "$effort" = - ] && effort=""
+  (
+    HARNESS=$harness MODEL=$model EFFORT=$effort \
+      "$run_cmd" -C "$wt" --role audit --out "$batch/$arm" "$batch/$arm.brief.md" \
+      >/dev/null 2>"$batch/$arm.log"
+  ) &
+  names+=("$arm")
+  pids+=($!)
+done
+
+failed=0
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || { failed=$((failed + 1)); echo "agent-batch: arm ${names[$i]} failed; see $batch/${names[$i]}.log" >&2; }
+done
+
+if [ $keep = 0 ]; then
+  for i in "${!names[@]}"; do git -C "$repo" worktree remove --force "$batch/worktrees/$((i + 1))" 2>/dev/null || true; done
+  rmdir "$batch/worktrees" 2>/dev/null || true
+fi
+
+jq -n --arg repo "$repo" --arg commit "$sha" --arg name "$name" \
+  --argjson arms "$(printf '%s\n' "${names[@]}" | jq -R . | jq -s .)" \
+  '{name:$name, repo:$repo, commit:$commit, arms:$arms}' >"$batch/batch.json"
+echo "$batch"
+[ $failed = 0 ] || exit 1

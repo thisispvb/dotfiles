@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# agent-score — one scorecard for a judged batch.
+#
+#   agent-score <batch-dir>
+#
+# Reads <batch>/<arm>/run.json and <batch>/<arm>/verdicts.json (agent-batch + agent-judge) and
+# writes <batch>/scorecard.json and <batch>/scorecard.md: per arm, findings, confirmed,
+# refuted, unclear, real bugs, novel (confirmed and not tracked), tracked, slop, Strong,
+# overlap (confirmed findings sharing a file with another arm's confirmed finding), time,
+# cost and tokens. Every number re-adds from the verdicts files.
+set -euo pipefail
+
+[ $# -eq 1 ] && [ -f "$1/batch.json" ] || { echo "usage: agent-score <batch-dir>" >&2; exit 2; }
+batch=$(cd "$1" && pwd)
+command -v jq >/dev/null || { echo "agent-score: needs jq" >&2; exit 2; }
+
+arms=()
+while IFS= read -r arm; do arms+=("$arm"); done < <(jq -r '.arms[]' "$batch/batch.json")
+inputs=()
+for arm in "${arms[@]}"; do
+  v="$batch/$arm/verdicts.json"
+  [ -f "$v" ] || v=/dev/null
+  inputs+=("$(jq -n --arg arm "$arm" --slurpfile run "$batch/$arm/run.json" --slurpfile v "$v" \
+    '{arm:$arm, run:$run[0], verdicts:($v[0] // null)}')")
+done
+
+printf '%s\n' "${inputs[@]}" | jq -s --slurpfile b "$batch/batch.json" '
+  def files: [.files[]? | select(type == "string")];
+  . as $all
+  | [ $all[] | . as $a
+      | ($a.verdicts.findings // []) as $f
+      | ([$all[] | select(.arm != $a.arm) | (.verdicts.findings // [])[]
+          | select(.verdict == "confirmed") | files[]] | unique) as $others
+      | { arm: $a.arm, harness: $a.run.harness, model: $a.run.model, effort: $a.run.effort,
+          judge: ($a.verdicts.judge.model // "not judged"),
+          findings: ($f | length),
+          confirmed: ([$f[] | select(.verdict == "confirmed")] | length),
+          refuted: ([$f[] | select(.verdict == "refuted")] | length),
+          unclear: ([$f[] | select(.verdict == "unclear")] | length),
+          real_bugs: ([$f[] | select(.verdict == "confirmed" and .real_bug == true)] | length),
+          novel: ([$f[] | select(.verdict == "confirmed" and ((.tracked // "") == ""))] | length),
+          tracked: ([$f[] | select((.tracked // "") != "")] | length),
+          slop: ([$f[] | select(.slop == true)] | length),
+          strong: ([$f[] | select(.verdict == "confirmed" and .strength == "Strong")] | length),
+          overlap: ([$f[] | select(.verdict == "confirmed") | select(any(files[]; . as $p | $others | index($p)))] | length),
+          seconds: $a.run.seconds, cost_usd: $a.run.cost_usd, tokens: $a.run.tokens,
+          state: $a.run.state } ]
+  | {batch: $b[0], arms: .}' >"$batch/scorecard.json"
+
+jq -r '
+  "# Scorecard: \(.batch.name)\n",
+  "Commit `\(.batch.commit[0:10])` · \(.arms | length) arms · numbers from each arm'"'"'s verdicts.json\n",
+  "| Arm | Model | Judge | Findings | Confirmed | Refuted | Unclear | Real bugs | Novel | Tracked | Slop | Strong | Overlap | Time | Cost | Tokens |",
+  "|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
+  (.arms[] | "| \(.arm) | \(.model)\(if .effort != "" then " (" + .effort + ")" else "" end) | \(.judge) | \(.findings) | \(.confirmed) | \(.refuted) | \(.unclear) | \(.real_bugs) | \(.novel) | \(.tracked) | \(.slop) | \(.strong) | \(.overlap) | \(.seconds)s | \(if .cost_usd == "" then "—" else "$" + (.cost_usd | tonumber * 100 | round / 100 | tostring) end) | \(.tokens) |"),
+  "",
+  "Novel = confirmed and not already tracked. Overlap = confirmed findings that share a file with another arm'"'"'s confirmed finding. Codex runs report tokens, not cost."
+' "$batch/scorecard.json" >"$batch/scorecard.md"
+echo "$batch/scorecard.md"

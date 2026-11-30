@@ -1,0 +1,25 @@
+{{- if .radixils -}}
+#!/usr/bin/env bash
+
+# (Re)loads the personal cleanup-cycle agents: the fortnightly pass (Mondays) and the
+# nightly packet runner. Both scripts live in the OneDrive skill, not in this repo.
+#
+# cycle plist hash: {{ include "private_Library/LaunchAgents/com.pvb.cleanup-cycle.plist.tmpl" | sha256sum }}
+# runner plist hash: {{ include "private_Library/LaunchAgents/com.pvb.cleanup-runner.plist.tmpl" | sha256sum }}
+
+set -eufo pipefail
+
+onedrive_root="{{ includeTemplate "onedrive-root" . }}"
+if [ ! -d "$onedrive_root" ]; then
+  echo "⏭️  OneDrive not set up — skipping the cleanup-cycle agents"
+  exit 0
+fi
+
+for label in com.pvb.cleanup-cycle com.pvb.cleanup-runner; do
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  [ -f "$plist" ] || continue
+  echo "⏰ Loading $label"
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+done
+{{- end }}

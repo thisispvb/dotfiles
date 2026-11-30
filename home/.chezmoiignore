@@ -45,6 +45,8 @@ git/rdx
 .claude/skills/brief
 .claude/skills/weekly-review
 .claude/skills/handover
+.claude/skills/cleanup-cycle
+.agents/skills/cleanup-cycle
 .local/bin/machine-state-backup.sh
 .local/bin/machine-state-restore.sh
 .local/bin/claude-brief.sh
@@ -54,5 +56,7 @@ Library
 .claude/skills/brief
 .claude/skills/weekly-review
 .claude/skills/handover
+.claude/skills/cleanup-cycle
+.agents/skills/cleanup-cycle
 Library
 {{ end }}

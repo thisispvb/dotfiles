@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# agent-run — run one brief on one coding-agent harness and leave one run folder.
+#
+#   HARNESS=claude|codex|openrouter MODEL=<id> EFFORT=<level> \
+#     agent-run [-C <checkout>] [--write] [--role <role>] [--ticket <id>] [--out <dir>] <brief.md>
+#
+# The run folder holds brief.md (as sent), report.md (the agent's last message, unedited) and a
+# flat run.json whose provider/model/effort come from runtime metadata, never from the request.
+# Read-only by default: Claude gets Read/Grep/Glob only, Codex runs --sandbox read-only.
+# --write lets the agent edit files in <checkout> (Claude: + Edit/Write; Codex: workspace-write,
+# network off). It never commits, pushes or opens anything; the caller does that.
+# Prints the run folder on stdout. Exit 1 when the run failed (the folder is still written).
+set -euo pipefail
+
+die() { echo "agent-run: $*" >&2; exit 2; }
+checkout=$PWD write=0 role="" ticket="" out=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -C) checkout=$2; shift 2 ;;
+    --write) write=1; shift ;;
+    --role) role=$2; shift 2 ;;
+    --ticket) ticket=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    -*) die "unknown flag $1" ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 1 ] || die "give exactly one brief file"
+brief_src=$1
+[ -f "$brief_src" ] || die "no brief at $brief_src"
+harness=${HARNESS:-codex}
+case $harness in claude | codex | openrouter) ;; *) die "HARNESS must be claude, codex or openrouter" ;; esac
+command -v jq >/dev/null || die "needs jq"
+[ -n "$role" ] || role=$([ $write = 1 ] && echo implement || echo advise)
+
+checkout=$(cd "$checkout" && pwd)
+state=${AGENT_TRIALS_DIR:-$HOME/.local/state/agent-trials}
+id="$(date -u +%Y%m%dT%H%M%SZ)-$role-$harness"
+if [ -n "$out" ]; then run=$out; else run="$state/runs/$id"; fi
+mkdir -p "$(dirname "$run")"
+mkdir "$run" || die "run folder $run already exists"
+run=$(cd "$run" && pwd)
+cp "$brief_src" "$run/brief.md"
+
+head="" base=""
+if git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1; then
+  head=$(git -C "$checkout" rev-parse HEAD)
+  if [ -n "$(git -C "$checkout" status --porcelain --untracked-files=no)" ]; then
+    head="$head+dirty.$(git -C "$checkout" diff HEAD | git hash-object --stdin | cut -c1-12)"
+  fi
+  base=$(git -C "$checkout" merge-base HEAD origin/main 2>/dev/null || echo "${head%%+*}")
+fi
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+started=$(now)
+t0=$(date +%s)
+
+write_run() { # state ended provider model effort thread cost tokens
+  jq -n --arg id "$(basename "$run")" --arg ticket "$ticket" --arg slot "$(basename "$checkout")" \
+    --arg role "$role" --arg state "$1" --arg harness "$([ "$harness" = claude ] && echo claude || echo codex)" \
+    --arg provider "$3" --arg model "$4" --arg model_requested "${MODEL:-}" --arg effort "$5" \
+    --arg checkout "$checkout" --arg base "$base" --arg head "$head" --arg thread "$6" \
+    --arg started "$started" --arg ended "$2" --arg cost "$7" --arg tokens "$8" \
+    --argjson seconds "$(($(date +%s) - t0))" --argjson write "$write" \
+    '{id:$id, ticket:$ticket, slot:$slot, role:$role, state:$state, harness:$harness,
+      provider:$provider, model:$model, model_requested:$model_requested, effort:$effort,
+      checkout:$checkout, base:$base, head:$head, thread:$thread, started:$started, ended:$ended,
+      brief:"brief.md", report:"report.md", pr:"", write:($write == 1),
+      seconds:$seconds, cost_usd:$cost, tokens:$tokens}' >"$run/run.json"
+}
+write_run running "" "" unknown "" "" "" ""
+finished=0
+trap '[ "$finished" = 1 ] || write_run failed "$(now)" unknown unknown "" "" "" ""' EXIT
+
+status=0
+if [ "$harness" = claude ]; then
+  tools="Read,Grep,Glob"
+  [ $write = 1 ] && tools="$tools,Edit,Write"
+  args=(-p --output-format json --strict-mcp-config --tools "$tools"
+    --allowedTools "${tools//,/ }" --permission-mode default)
+  [ -n "${MODEL:-}" ] && args+=(--model "$MODEL")
+  [ -n "${EFFORT:-}" ] && args+=(--effort "$EFFORT")
+  (cd "$checkout" && claude "${args[@]}") <"$run/brief.md" >"$run/result.json" 2>"$run/stderr.log" || status=$?
+  jq -r '.result // empty' "$run/result.json" >"$run/report.md" 2>/dev/null || true
+  [ "$(jq -r '.is_error' "$run/result.json" 2>/dev/null)" = false ] || { [ "$status" != 0 ] || status=1; }
+  thread=$(jq -r '.session_id // empty' "$run/result.json" 2>/dev/null || true)
+  model=$(jq -r '(.modelUsage // {}) | keys | join(",")' "$run/result.json" 2>/dev/null || true)
+  cost=$(jq -r '.total_cost_usd // empty' "$run/result.json" 2>/dev/null || true)
+  tokens=$(jq -r '[.usage // {} | .input_tokens, .output_tokens, .cache_read_input_tokens, .cache_creation_input_tokens | numbers] | add // empty' "$run/result.json" 2>/dev/null || true)
+  provider=anthropic
+  effort=${EFFORT:-} # Claude's result does not report effort; this is what --effort passed
+else
+  sandbox=read-only
+  [ $write = 1 ] && sandbox=workspace-write
+  args=(exec --json --sandbox "$sandbox" -c sandbox_workspace_write.network_access=false
+    -C "$checkout" -o "$run/report.md")
+  git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1 || args+=(--skip-git-repo-check)
+  [ "$harness" = openrouter ] && args+=(-p openrouter)
+  [ -n "${MODEL:-}" ] && args+=(-m "$MODEL")
+  [ -n "${EFFORT:-}" ] && args+=(-c "model_reasoning_effort=\"$EFFORT\"")
+  codex "${args[@]}" - <"$run/brief.md" >"$run/events.jsonl" 2>"$run/stderr.log" || status=$?
+  first() { jq -rnR "first(inputs | fromjson? | $1 | select(. != null))" "$2" 2>/dev/null || true; }
+  thread=$(first 'select(.type == "thread.started") | .thread_id' "$run/events.jsonl")
+  tokens=$(jq -rnR '[inputs | fromjson? | select(.type == "turn.completed") | .usage | (.input_tokens // 0) + (.output_tokens // 0)] | add // empty' "$run/events.jsonl" 2>/dev/null || true)
+  cost="" provider="" model="" effort=""
+  if [ -n "$thread" ]; then
+    session=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$thread.jsonl" 2>/dev/null | head -1)
+    if [ -n "$session" ]; then
+      provider=$(first 'select(.type == "session_meta") | .payload.model_provider' "$session")
+      model=$(first 'select(.type == "turn_context") | .payload.model' "$session")
+      effort=$(first 'select(.type == "turn_context") | .payload.effort' "$session")
+    fi
+  fi
+fi
+
+[ -s "$run/report.md" ] || { [ "$status" != 0 ] || status=1; }
+state="done"
+[ "$status" = 0 ] || state=failed
+finished=1
+write_run "$state" "$(now)" "${provider:-unknown}" "${model:-unknown}" "${effort:-}" "${thread:-}" "${cost:-}" "${tokens:-}"
+echo "$run"
+[ "$state" = "done" ] || { echo "agent-run: run failed; see $run/stderr.log" >&2; exit 1; }
