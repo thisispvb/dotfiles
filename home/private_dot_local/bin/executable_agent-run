@@ -76,8 +76,11 @@ status=0
 if [ "$harness" = claude ]; then
   tools="Read,Grep,Glob"
   [ $write = 1 ] && tools="$tools,Edit,Write"
+  # Reads and edits are allowed inside the checkout only (Read rules also scope Grep and Glob).
+  allowed="Read(./**) Grep Glob"
+  [ $write = 1 ] && allowed="$allowed Edit(./**) Write(./**)"
   args=(-p --output-format json --strict-mcp-config --tools "$tools"
-    --allowedTools "${tools//,/ }" --permission-mode default)
+    --allowedTools "$allowed" --permission-mode default)
   [ -n "${MODEL:-}" ] && args+=(--model "$MODEL")
   [ -n "${EFFORT:-}" ] && args+=(--effort "$EFFORT")
   (cd "$checkout" && claude "${args[@]}") <"$run/brief.md" >"$run/result.json" 2>"$run/stderr.log" || status=$?
@@ -104,7 +107,7 @@ else
   tokens=$(jq -rnR '[inputs | fromjson? | select(.type == "turn.completed") | .usage | (.input_tokens // 0) + (.output_tokens // 0)] | add // empty' "$run/events.jsonl" 2>/dev/null || true)
   cost="" provider="" model="" effort=""
   if [ -n "$thread" ]; then
-    session=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$thread.jsonl" 2>/dev/null | head -1)
+    session=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$thread.jsonl" 2>/dev/null | awk 'NR == 1' || true)
     if [ -n "$session" ]; then
       provider=$(first 'select(.type == "session_meta") | .payload.model_provider' "$session")
       model=$(first 'select(.type == "turn_context") | .payload.model' "$session")

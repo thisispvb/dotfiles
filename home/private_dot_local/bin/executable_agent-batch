@@ -6,11 +6,12 @@
 #   arm = <name>=<harness>:<model or ->:<effort or ->:<brief.md>
 #   e.g. codex-skill=codex:-:high:briefs/skill.md  opus-proc=claude:claude-opus-5-5:-:briefs/proc.md
 #
-# Every arm gets `git worktree add --detach` at the same commit, so no arm sees another arm's
-# output or any gitignored scratch (tmp/, run folders) from the main checkout. In a brief,
+# Every arm gets `git worktree add --detach` at the same commit, outside the batch folder, so
+# no arm sees gitignored scratch (tmp/, run folders) from the main checkout. In a brief,
 # {{CHECKOUT}} and {{COMMIT}} are replaced with that arm's worktree path and the pinned sha.
-# Arms run in parallel through agent-run (read-only). Worktrees are removed afterwards unless
-# --keep. Writes <batch>/batch.json and prints the batch folder.
+# Arms run in parallel through agent-run (read-only). Codex's read-only sandbox can still read
+# the whole disk, so isolation from other arms is by location and timing, not enforcement.
+# Worktrees are removed afterwards unless --keep. Writes <batch>/batch.json, prints the folder.
 set -euo pipefail
 
 die() { echo "agent-batch: $*" >&2; exit 2; }
@@ -36,7 +37,9 @@ run_cmd=$here/agent-run
 
 state=${AGENT_TRIALS_DIR:-$HOME/.local/state/agent-trials}
 batch="$state/batches/$(date -u +%Y%m%dT%H%M%SZ)-$name"
-mkdir -p "$batch/worktrees"
+mkdir -p "$batch"
+# Worktrees sit outside the batch folder, so no arm finds another arm's report by walking up.
+wtroot=$(mktemp -d "${TMPDIR:-/tmp}/agent-batch.XXXXXX")
 
 declare -a names pids
 n=0
@@ -48,7 +51,7 @@ for spec in "$@"; do
   [ -n "$arm" ] && [ "$arm" != "$spec" ] && [ -n "$brief" ] || die "bad arm '$spec'"
   [[ $arm =~ ^[A-Za-z0-9._-]+$ ]] || die "arm name '$arm' must be [A-Za-z0-9._-]"
   [ -f "$brief" ] || die "arm $arm: no brief at $brief"
-  wt="$batch/worktrees/$n" # neutral: an arm name in a quoted path would unblind the judge
+  wt="$wtroot/$n" # neutral: an arm name in a quoted path would unblind the judge
   git -C "$repo" worktree add --quiet --detach "$wt" "$sha"
   sed -e "s|{{CHECKOUT}}|$wt|g" -e "s|{{COMMIT}}|$sha|g" "$brief" >"$batch/$arm.brief.md"
   [ "$model" = - ] && model=""
@@ -68,8 +71,8 @@ for i in "${!pids[@]}"; do
 done
 
 if [ $keep = 0 ]; then
-  for i in "${!names[@]}"; do git -C "$repo" worktree remove --force "$batch/worktrees/$((i + 1))" 2>/dev/null || true; done
-  rmdir "$batch/worktrees" 2>/dev/null || true
+  for i in "${!names[@]}"; do git -C "$repo" worktree remove --force "$wtroot/$((i + 1))" 2>/dev/null || true; done
+  rmdir "$wtroot" 2>/dev/null || true
 fi
 
 jq -n --arg repo "$repo" --arg commit "$sha" --arg name "$name" \
