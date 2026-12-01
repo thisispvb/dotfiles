@@ -14,29 +14,39 @@ stamp() { date '+%Y-%m-%dT%H:%M:%S%z'; }
 
 echo "$(stamp) brief: start"
 
-# A long-lived token from `claude setup-token`, kept in the login Keychain so it
-# never lands in this repo. Scoped to this run: interactive sessions keep their
-# own sign-in. Without it, claude falls back to that sign-in, which expires.
-if CLAUDE_CODE_OAUTH_TOKEN="$(security find-generic-password -s claude-brief-oauth -w 2>/dev/null)"; then
-  export CLAUDE_CODE_OAUTH_TOKEN
-else
-  unset CLAUDE_CODE_OAUTH_TOKEN
-  echo "$(stamp) brief: no claude-brief-oauth Keychain item; using the interactive sign-in"
-fi
+# Runs on the interactive sign-in first: a `claude setup-token` token is
+# inference-only, so RemoteTrigger (the healer routines) 401s under it. Only
+# when that sign-in fails on auth does it retry with the long-lived token kept
+# in the login Keychain (item claude-brief-oauth, never in this repo).
+unset CLAUDE_CODE_OAUTH_TOKEN
 cd "$HOME/git/rdx/rdx"
 
-status=0
 # The allowlist matches command text, so the repo path is allowed in both its
 # ~/ and absolute spellings. The skill takes the time from now= (no `date`).
+# RemoteTrigger is read-only by the skill's own rule (list/get/list_runs).
 repo_abs="{{ .chezmoi.homeDir }}/git/rdx/rdx"
-allowed="mcp__salt,ToolSearch,Bash(gh pr list *),Bash(gh pr view *),Bash(gh pr checks *)"
+allowed="mcp__salt,ToolSearch,RemoteTrigger,Bash(gh pr list *),Bash(gh pr view *),Bash(gh pr checks *)"
 # shellcheck disable=SC2088 # the literal ~ is the point: it is rule text, not a path
 for repo in "~/git/rdx/rdx" "$repo_abs"; do
   allowed="$allowed,Bash(git -C $repo worktree list*),Bash(git -C $repo for-each-ref *),Bash(git -C $repo log *)"
 done
 
-claude -p "/brief now=$(date '+%F %H:%M')" --allowedTools "$allowed" ||
-  status=$?
+prompt="/brief now=$(date '+%F %H:%M')"
+out="$(mktemp -t claude-brief)"
+trap 'rm -f "$out"' EXIT
+
+status=0
+claude -p "$prompt" --allowedTools "$allowed" 2>&1 | tee "$out" || status=$?
+
+if [ "$status" -ne 0 ] && grep -qiE 'authenticat|unauthori[sz]ed|401|log ?in|oauth|invalid api key' "$out"; then
+  if token="$(security find-generic-password -s claude-brief-oauth -w 2>/dev/null)"; then
+    echo "$(stamp) brief: sign-in failed; retried with claude-brief-oauth"
+    status=0
+    CLAUDE_CODE_OAUTH_TOKEN="$token" claude -p "$prompt" --allowedTools "$allowed" || status=$?
+  else
+    echo "$(stamp) brief: sign-in failed and no claude-brief-oauth Keychain item"
+  fi
+fi
 
 echo "$(stamp) brief: exit $status"
 exit "$status"
