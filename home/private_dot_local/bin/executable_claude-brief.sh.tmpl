@@ -20,15 +20,17 @@ echo "$(stamp) brief: start"
 # in the login Keychain (item claude-brief-oauth, never in this repo).
 unset CLAUDE_CODE_OAUTH_TOKEN
 cd "$HOME/git/rdx/rdx"
+# launchd loads no direnv: tell wt where the slots are (as ~/.config/rdx/envrc does).
+export RDX_WORK="$HOME/git/rdx"
 
 # The allowlist matches command text, so the repo path is allowed in both its
 # ~/ and absolute spellings. The skill takes the time from now= (no `date`).
 # RemoteTrigger is read-only by the skill's own rule (list/get/list_runs).
 repo_abs="{{ .chezmoi.homeDir }}/git/rdx/rdx"
-allowed="mcp__salt,ToolSearch,RemoteTrigger,Bash(gh pr list *),Bash(gh pr view *),Bash(gh pr checks *)"
+allowed="mcp__salt,ToolSearch,RemoteTrigger,Bash(gh pr list *),Bash(gh pr view *),Bash(gh pr checks *),Bash(wt ls *)"
 # shellcheck disable=SC2088 # the literal ~ is the point: it is rule text, not a path
 for repo in "~/git/rdx/rdx" "$repo_abs"; do
-  allowed="$allowed,Bash(git -C $repo worktree list*),Bash(git -C $repo for-each-ref *),Bash(git -C $repo log *)"
+  allowed="$allowed,Bash(git -C $repo for-each-ref *),Bash(git -C $repo log *)"
 done
 
 prompt="/brief now=$(date '+%F %H:%M')"
