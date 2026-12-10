@@ -4,6 +4,7 @@
 
 {{ if not .radixils }}
 .config/rdx
+.config/rdx-bench
 {{ end }}
 
 {{ if not .radixils }}
