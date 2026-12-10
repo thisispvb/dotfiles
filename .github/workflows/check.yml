@@ -10,6 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -25,6 +26,8 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install chezmoi shellcheck shfmt jq yq gitleaks
       - name: bin/check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bin/check
       - name: gitleaks
         run: gitleaks git --no-banner --redact
