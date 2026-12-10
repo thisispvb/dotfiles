@@ -89,6 +89,9 @@ alias g=git
 
 export EDITOR=vim
 export HOMEBREW_NO_AUTO_UPDATE=1
+# Self-updating casks (VS Code, Chrome, Docker Desktop) update themselves: without
+# this, `brew upgrade` reinstalls any whose app bundle lags the tap, quitting the app.
+export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
 {{ template "brew-cask-opts" . }}
 export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
