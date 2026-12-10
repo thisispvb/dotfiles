@@ -75,9 +75,9 @@ Say "setup omc" or run `/oh-my-claudecode:omc-setup`.
 <!-- User customizations -->
 ## Delivery
 
-A request to change a repo is the standing authorization to deliver it, end to end: a `pvb/` branch,
-one commit per slice, the battery, an independent reviewer agent, push once, `gh pr create` ready
-(never draft), a background `ci:wait`, then fix to green. Never merge.
+A request to change a repo is the standing authorization to deliver it, end to end: a `pvb/` branch
+in a wt slot (`wt new`; `wt rm` once its PR is merged or closed), one commit per slice, the
+battery, an independent reviewer agent, push once, `gh pr create` ready (never draft), a background `ci:wait`, then fix to green. Never merge.
 
 - Commit, push and opening the PR are not "approval required" for the AskUserQuestion rule above.
 - Never end a turn with "ready to commit / open the PR when you say go"; do it, then report the PR.
